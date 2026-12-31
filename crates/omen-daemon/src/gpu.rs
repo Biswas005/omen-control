@@ -17,21 +17,16 @@ const GRAPHICS_MODE: &str = "/sys/devices/platform/hp-wmi/graphics_mode";
 const GRAPHICS_MODES: &str = "/sys/devices/platform/hp-wmi/graphics_modes";
 const BOOT_MODE: &str = "/run/omen-fand/gpu-boot-mode";
 
-/// Boards with no MUX switch whose BIOS can still expose the switching nodes
-/// (from OMEN Space's boards.json, `has_mux_switch: false`). Switching away from
-/// Hybrid there can leave the internal screen dark, so only Hybrid is offered,
-/// which also lets a laptop stuck in another mode recover.
-const NO_MUX_BOARDS: &[&str] = &[
-    "8259", "8574", "8600", "8603", "8786", "878A", "878C", "88D1", "88D2", "88D9",
-    "88DA", "88DB", "88EC", "88ED", "88EE", "88F8", "88FA", "8902", "8A14", "8A15",
-    "8A25", "8A26", "8A3D", "8A3E", "8A4F", "8B3B", "8BAD", "8BB1", "8BB2", "8BD4",
-    "8C2D", "8C2F", "8C3F", "8D07", "8DCD", "8E0F", "8E10", "8E5D", "8E5E", "8E71",
-];
-
-/// Known no-MUX board, unless the driver reports modes only a real MUX has.
+/// A board the board list says has no MUX switch, whose BIOS can still expose
+/// the switching nodes. Switching away from Hybrid there can leave the internal
+/// screen dark, so only Hybrid is offered, which also lets a laptop stuck in
+/// another mode recover. Not locked when the driver reports modes only a real
+/// MUX has.
 fn locked() -> bool {
-    let board = read("/sys/class/dmi/id/board_name").unwrap_or_default().to_uppercase();
-    if !NO_MUX_BOARDS.contains(&board.as_str()) {
+    let no_mux = omen_core::boards::this_board_id()
+        .and_then(|id| omen_core::boards::board(&id))
+        .is_some_and(|b| !b.mux);
+    if !no_mux {
         return false;
     }
     let text = read(MUX_SUPPORTED).or_else(|| read(GRAPHICS_MODES)).unwrap_or_default();

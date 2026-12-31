@@ -10,7 +10,10 @@ pub fn show(app: &mut App, s: &Snapshot, ui: &mut Ui) {
         ui.columns(4, |c| {
             let t = live.cpu_temp_c;
             gauge(&mut c[0], "CPU", Some(t), (30.0, 100.0), "°C", temp_color(t));
-            gauge(&mut c[1], "GPU", live.gpu_temp_c, (30.0, 95.0), "°C", live.gpu_temp_c.map(temp_color).unwrap_or(MUTED));
+            // No reading while the NVIDIA GPU sleeps (reading it would wake it).
+            let asleep = live.gpu_temp_c.is_none() && live.gpu.dgpu_power.as_deref() == Some("suspended");
+            let gpu_label = if asleep { "GPU · asleep" } else { "GPU" };
+            gauge(&mut c[1], gpu_label, live.gpu_temp_c, (30.0, 95.0), "°C", live.gpu_temp_c.map(temp_color).unwrap_or(MUTED));
             gauge(&mut c[2], "Fan", Some(live.rpm as f32), (0.0, 6000.0), "RPM", BLUE);
             match live.cpu_power_w {
                 Some(w) => gauge(&mut c[3], "CPU power", Some(w), (0.0, 80.0), "W", PURPLE),

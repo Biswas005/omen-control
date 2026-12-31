@@ -209,6 +209,27 @@ kernels_with_headers() {
     return 0
 }
 
+# --------------------------------------------------------- package installs ---
+# Installed from a distro/AUR package? Then pacman (or apt/dnf) owns the files
+# and updates them; setup.sh must not install over them.
+package_owner() {
+    local f=/usr/bin/omen-daemon
+    [[ -e $f ]] || return 1
+    if have pacman; then pacman -Qqo "$f" 2>/dev/null && return 0; fi
+    if have dpkg; then dpkg -S "$f" 2>/dev/null | cut -d: -f1 && return 0; fi
+    if have rpm; then rpm -qf "$f" 2>/dev/null | grep -v "not owned" && return 0; fi
+    return 1
+}
+
+refuse_if_packaged() {
+    local pkg
+    pkg="$(package_owner)" || return 0
+    if have pacman; then
+        die "OMEN Control is installed from the package '$pkg'. Update it with your AUR helper (yay -Syu) or remove it (sudo pacman -R $pkg) before using setup.sh."
+    fi
+    die "OMEN Control is installed from the package '$pkg'; update or remove it with your package manager."
+}
+
 # -------------------------------------------------------------- migration ---
 # omen-fan was renamed OMEN Control (omen-control) in 3.1. Take over an
 # omen-fan install: drop its old names; settings stay in $STATE_DIR.
@@ -736,6 +757,7 @@ EOF
 
 cmd_install() {
     need_root
+    refuse_if_packaged
     SRC_DIR="$SCRIPT_DIR"
     [[ -f $SRC_DIR/Cargo.toml ]] || die "run setup.sh from the omen-control folder"
     local bindir=/usr/bin
@@ -795,6 +817,7 @@ latest_release_tag() {
 
 cmd_update() {
     need_root
+    refuse_if_packaged
     load_conf
     local cur="${VERSION:-0}"
     if [[ $MODE == git && -d $SRC_DIR/.git ]]; then
@@ -909,6 +932,7 @@ cmd_check() {
 
 cmd_auto_update() {
     need_root
+    refuse_if_packaged
     case "${ARGS[0]:-}" in
         on) systemctl daemon-reload; systemctl enable --now omen-control-update.timer; ok "Weekly auto-update on" ;;
         off) systemctl disable --now omen-control-update.timer; ok "Auto-update off" ;;

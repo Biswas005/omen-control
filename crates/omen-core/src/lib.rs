@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+pub mod boards;
 use serde::{Deserialize, Serialize};
 
 pub const SOCKET_PATH: &str = "/run/omen-fand.sock";
@@ -177,7 +178,13 @@ pub struct Profile {
     pub platform_mode: Option<String>,
     pub graphics_mode: Option<GraphicsMode>,
     pub max_fan: bool,
+    /// The CPU fan's curve; also the GPU fan's when `gpu_curve` is None.
     pub curve: FanCurve,
+    /// The GPU fan's own curve (driven by the GPU temperature) on laptops
+    /// whose driver exposes a second fan control (pwm2). None = the GPU fan
+    /// follows the CPU fan, as before.
+    #[serde(default)]
+    pub gpu_curve: Option<FanCurve>,
     pub tuning: ControlTuning,
 }
 
@@ -191,6 +198,7 @@ impl Profile {
             graphics_mode: None,
             max_fan: false,
             curve: FanCurve::default(),
+            gpu_curve: None,
             tuning: ControlTuning::default(),
         }
     }
@@ -287,6 +295,10 @@ pub struct Capabilities {
     /// Physical CPU cores (for per-core Curve Optimizer).
     #[serde(default)]
     pub cpu_cores: u8,
+    /// The driver can set the GPU fan on its own (hwmon pwm2), so profiles can
+    /// have a separate GPU fan curve.
+    #[serde(default)]
+    pub supports_dual_fan: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -783,6 +795,15 @@ pub struct LiveTelemetry {
     pub gpu: GpuInfo,
     #[serde(default)]
     pub autotune: AutotuneStatus,
+    /// GPU fan duty when it has its own curve (None = it follows the CPU fan).
+    #[serde(default)]
+    pub gpu_fan_duty_pct: Option<f32>,
+    /// Temperature the GPU fan curve is following (the NVIDIA GPU while it's
+    /// awake, otherwise the CPU).
+    #[serde(default)]
+    pub gpu_fan_temp_c: Option<f32>,
+    #[serde(default)]
+    pub gpu_rpm: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -800,6 +821,8 @@ pub enum Request {
     SetFanMode { profile: String, mode: FanMode },
     SetManualDuty { profile: String, duty_pct: u8 },
     SetCurve { profile: String, curve: FanCurve },
+    /// Give a profile's GPU fan its own curve, or (None) make it follow the CPU fan.
+    SetGpuCurve { profile: String, curve: Option<FanCurve> },
     SetMaxFan { profile: String, enabled: bool },
     SetGraphicsMode { profile: String, mode: Option<GraphicsMode> },
     SetBatteryBehavior { enabled: bool, battery_mode: Option<String>, restore_ac_profile: bool },

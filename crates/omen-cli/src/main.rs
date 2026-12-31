@@ -14,6 +14,8 @@ const ORANGE: &str = "\x1b[38;5;209m";
 const RED: &str = "\x1b[38;5;203m";
 const GREEN: &str = "\x1b[38;5;114m";
 const GRAY: &str = "\x1b[38;5;245m";
+const YELLOW: &str = "\x1b[38;5;221m";
+const CYAN: &str = "\x1b[38;5;117m";
 
 fn banner() {
     println!("{ORANGE}      ◆{RESET}");
@@ -368,6 +370,13 @@ fn doctor() {
     };
     row("Product", read("/sys/class/dmi/id/product_name"));
     row("Board ID", read("/sys/class/dmi/id/board_name"));
+    row(
+        "Board list",
+        Some(match read("/sys/class/dmi/id/board_name").as_deref().and_then(omen_core::boards::board) {
+            Some(b) => format!("{} · {}", b.model, b.status.label()),
+            None => "not in the list: features come from what the driver reports".into(),
+        }),
+    );
     row("BIOS", read("/sys/class/dmi/id/bios_version"));
     row("Kernel", read("/proc/sys/kernel/osrelease"));
     row("hp-wmi version", read("/sys/module/hp_wmi/version").or_else(|| read("/sys/module/hp_wmi/srcversion").map(|v| format!("in-tree ({v})"))));
@@ -422,6 +431,69 @@ fn parse_fan_mode(s: &str) -> Result<FanMode> {
     })
 }
 
+/// What OMEN Control should do on a board, from the board list. Works
+/// without the daemon, so it can be checked before installing.
+fn board_check(id: Option<&str>) -> Result<()> {
+    use omen_core::boards::{self, BoardStatus};
+    let id = match id {
+        Some(id) => id.to_string(),
+        None => boards::this_board_id().context("couldn't read this laptop's board ID; pass one, e.g. omen-cli board 8A44")?,
+    };
+    let Some(b) = boards::board(&id) else {
+        println!("{YELLOW}{id}{RESET} isn't in the board list ({} laptops).", boards::boards().len());
+        println!("OMEN Control can still work: it uses whatever the hp-wmi driver reports. Run");
+        println!("'omen-cli doctor' after installing, and please open an issue with the output");
+        println!("so the board can be added.");
+        return Ok(());
+    };
+    let colour = match b.status {
+        BoardStatus::Tested => GREEN,
+        BoardStatus::Supported => CYAN,
+        BoardStatus::Listed => YELLOW,
+    };
+    println!("{BOLD}{}{RESET} ({}{})", b.model, b.id, b.year.map(|y| format!(", {y}")).unwrap_or_default());
+    println!("  status         {colour}{}{RESET}", b.status.label());
+    if let Some(note) = &b.tested_note {
+        println!("  tested on      {note}");
+    }
+    let yes = |v: bool| if v { format!("{GREEN}yes{RESET}") } else { format!("{GRAY}no{RESET}") };
+    let fans = match (b.fans, b.independent_fans) {
+        (0, _) => "none reported".to_string(),
+        (n, true) if n > 1 => format!("{n}, separate CPU and GPU curves"),
+        (n, _) => format!("{n}"),
+    };
+    println!("  fans           {fans}");
+    println!("  MUX switch     {}{}", yes(b.mux), if b.advanced_optimus { " (plus Advanced Optimus)" } else { "" });
+    println!("  GPU boost      {}", yes(b.gpu_power_boost));
+    println!("  keyboard       {}{}", b.rgb.label(), if b.lightbar { " + light bar" } else { "" });
+    println!("  battery limit  {}", yes(b.battery_care));
+    if b.status == BoardStatus::Listed {
+        println!("{YELLOW}These capabilities are inferred; please report how it goes.{RESET}");
+    }
+    Ok(())
+}
+
+fn list_boards(filter: Option<&str>) {
+    use omen_core::boards;
+    let f = filter.map(|s| s.to_lowercase());
+    let mut n = 0;
+    for b in boards::boards() {
+        let hay = format!("{} {} {}", b.id, b.model, b.family).to_lowercase();
+        if f.as_deref().is_some_and(|f| !hay.contains(f)) {
+            continue;
+        }
+        n += 1;
+        println!(
+            "{:<5} {:<44} {:<4} {}",
+            b.id,
+            b.model.chars().take(44).collect::<String>(),
+            b.year.map(|y| y.to_string()).unwrap_or_default(),
+            b.status.label()
+        );
+    }
+    println!("{GRAY}{n} laptops{RESET}");
+}
+
 fn usage() {
     banner();
     println!("{BOLD}Usage:{RESET} omen-cli <command> [args]");
@@ -433,7 +505,8 @@ fn usage() {
     println!("  fan mode <profile> <mode>       Set fan mode (auto|curve|manual|max)");
     println!("  fan manual <profile> <pct>      Set manual duty percent (25-100)");
     println!("  fan max <profile> <on|off>      Toggle the max-fan override");
-    println!("  curve show <profile>            Print a profile's fan curve");
+    println!("  curve show <profile>            Print a profile's fan curve(s)");
+    println!("  curve gpu <profile> <on|off>    Give the GPU fan its own curve, or link it back");
     println!("  platform <profile> <mode>       Set a profile's platform mode");
     println!("  battery limit <pct>             Stop charging at <pct> (50-100, 100 = off)");
     println!("  cpu boost <on|off>              Toggle CPU turbo boost");
@@ -445,7 +518,8 @@ fn usage() {
     println!("  rgb set <RRGGBB> [...]          Set all zones (one colour, or one per zone)");
     println!("  rgb zone <n> <RRGGBB>           Set one zone (1 = left … 4 = WASD)");
     println!("  rgb brightness <pct> | off      Keyboard brightness");
-    println!("  rgb effect <name> [speed]       static, breathing, wave, rainbow, spectrum");
+    println!("  rgb effect <name> [speed]       static, breathing, wave, colour-cycle, rainbow,");
+    println!("                                  spectrum, rainbow-breathing");
     println!("  gpu mode [hybrid|discrete|...]  Show or set the BIOS GPU mode (reboot to apply)");
     println!("  winlock <on|off>                Lock the Windows key");
     println!("  ryzen [status]                  Curve Optimizer and power limits");
@@ -458,6 +532,8 @@ fn usage() {
     println!("  ryzen resume                    Re-enable tuning after a crash hold");
     println!("  ryzen autotune [quick|standard|thorough|stop|apply]   Find a stable all-core CO");
     println!("  doctor                          Check drivers and hardware support");
+    println!("  board [ID]                      What OMEN Control supports on this laptop (or board ID)");
+    println!("  boards [text]                   List known laptops, optionally filtered");
     println!("  version                         Print the version");
 }
 
@@ -517,7 +593,32 @@ fn main() -> Result<()> {
                 let profile_name = args.get(2).context("usage: omen-cli curve show <profile>")?;
                 let snapshot = get_snapshot()?;
                 let profile = snapshot.state.profile(profile_name).with_context(|| format!("no such profile '{profile_name}'"))?;
-                print_curve(&profile.curve);
+                match &profile.gpu_curve {
+                    Some(gpu) => {
+                        println!("{BOLD}CPU fan{RESET}");
+                        print_curve(&profile.curve);
+                        println!("{BOLD}GPU fan{RESET}");
+                        print_curve(gpu);
+                    }
+                    None => print_curve(&profile.curve),
+                }
+            }
+            Some("gpu") => {
+                let profile_name = args.get(2).context("usage: omen-cli curve gpu <profile> <on|off>")?;
+                let snapshot = get_snapshot()?;
+                let profile = snapshot.state.profile(profile_name).with_context(|| format!("no such profile '{profile_name}'"))?;
+                let curve = match args.get(3).map(|s| s.as_str()) {
+                    Some("on") => Some(profile.gpu_curve.clone().unwrap_or_else(|| profile.curve.clone())),
+                    Some("off") => None,
+                    _ => bail!("usage: omen-cli curve gpu <profile> <on|off>"),
+                };
+                let on = curve.is_some();
+                expect_ok(send(Request::SetGpuCurve { profile: profile_name.clone(), curve })?)?;
+                if on {
+                    println!("{GREEN}{profile_name}: the GPU fan has its own curve (starts as a copy of the CPU curve; edit it in the app){RESET}");
+                } else {
+                    println!("{GREEN}{profile_name}: the GPU fan follows the CPU fan again{RESET}");
+                }
             }
             _ => usage(),
         },
@@ -581,6 +682,8 @@ fn main() -> Result<()> {
         }
         Some("ryzen") => ryzen_cmd(&args[1..])?,
         Some("doctor") => doctor(),
+        Some("board") => board_check(args.get(1).map(|s| s.as_str()))?,
+        Some("boards") => list_boards(args.get(1).map(|s| s.as_str())),
         Some("version") | Some("--version") | Some("-V") => println!("OMEN Control {}", env!("CARGO_PKG_VERSION")),
         Some("help") | Some("--help") | Some("-h") => usage(),
         Some("gpu") if args.get(1).map(|s| s.as_str()) == Some("mode") => {

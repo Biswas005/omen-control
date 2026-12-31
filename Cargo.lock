@@ -2534,7 +2534,7 @@ dependencies = [
 
 [[package]]
 name = "omen-cli"
-version = "3.2.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "omen-core",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "omen-core"
-version = "3.2.0"
+version = "4.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "omen-daemon"
-version = "3.2.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "omen-tray"
-version = "3.2.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "ksni",
@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "omen-ui"
-version = "3.2.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "eframe",

@@ -23,7 +23,8 @@ omen-fan install with its settings.
 
 | | |
 |---|---|
-| **Fans** | Custom curves per profile with hysteresis and ramp limits, manual duty, max fan, BIOS auto. |
+| **Fans** | Custom curves per profile with hysteresis and ramp limits, manual duty, max fan, BIOS auto. On laptops with two fan controls, an optional **separate GPU fan curve** that follows the NVIDIA GPU's temperature (the CPU's while that GPU sleeps). |
+| **Knows your laptop** | A list of 98 OMEN and Victus models with what each has (fans, MUX, keyboard type, light bar); `omen-cli board` says what to expect before installing. See [Supported laptops](docs/boards.md). |
 | **Power profiles** | Performance / Balanced / Eco through `platform_profile`, with NVIDIA cTGP and Dynamic Boost set per profile by the driver. Auto-switch on battery and back. |
 | **Eco mode that is really Eco** | On the OMEN 16-n0xxx, Eco sends HP's `0x100` mode (see [docs](docs/hp-wmi-differences.md#about-0x100)) instead of Balanced with a different name. It's offered as both `cool` and `low-power`, so KDE/GNOME **Power Save** uses it too. |
 | **Full boost after Power Save** | power-profiles-daemon turns CPU boost off in Power Save; if it stays off (or the clock stays capped at base) after you switch back, omen-daemon turns it on again within a second. Your own "CPU boost off" setting is left alone. |
@@ -45,24 +46,44 @@ freezes or hard-resets with tuning active, the next boot starts **without**
 the tuning and the app shows *Tuning on hold* until you re-enable it. A bad
 value can't trap you in a crash loop.
 
-## Tested on
+## Supported laptops
 
 | Laptop | Board | CPU / GPU | Status |
 |---|---|---|---|
-| OMEN 16-n0xxx (16-n0123ax) | 8A44 | Ryzen 7 6800H / RTX 3070 Ti | Daily driver, everything |
-| OMEN 16-c0xxx, OMEN 15-dc1xxx, some Victus | various | | Fans (from omen-fan 1.x/2.x reports) |
+| OMEN 16-n0xxx (16-n0123ax) | 8A44 | Ryzen 7 6800H / RTX 3070 Ti | Tested: daily driver, everything |
 
-The driver knows ~110 OMEN and Victus boards (from mainline and OMEN Space).
+[docs/boards.md](docs/boards.md) lists all 98 known OMEN and Victus laptops
+(from [OMEN Space](https://github.com/omenspace/omen-space)'s board database)
+with what each one has. Check yours, even before installing:
+
+```sh
+cat /sys/class/dmi/id/board_name     # your board ID, e.g. 8A44
+omen-cli board 8A44                  # what OMEN Control should do there
+```
+
 If yours works or doesn't, please open an issue with the output of
-`omen-cli doctor`.
+`omen-cli doctor`, so it can be marked tested.
 
 ## Install
+
+**Arch, CachyOS, EndeavourOS, Manjaro:** from the AUR, then follow the
+steps it prints (start the daemon, join the `omen` group, reboot):
+
+```sh
+yay -S omen-control
+```
+
+**Any distro:** with the installer:
 
 ```sh
 git clone https://github.com/Biswas005/omen-control.git
 cd omen-control
 sudo ./setup.sh
 ```
+
+Use one or the other. To move from a `setup.sh` install to the AUR package,
+run `sudo omen-control-setup uninstall` first; setup.sh refuses to install
+over the package.
 
 `setup.sh` detects your distro (Arch/CachyOS, Debian/Ubuntu, Fedora,
 openSUSE) and first checks every requirement: what you already have is used
@@ -122,10 +143,11 @@ Lighting, Graphics, CPU Tuning and About.
 omen-cli status
 omen-cli profile set Performance
 omen-cli fan mode Balanced curve
+omen-cli curve gpu Balanced on                # separate GPU fan curve (two-fan laptops)
 omen-cli rgb set ff2010                       # all zones
 omen-cli rgb set ff0000 00ff00 0000ff ffffff  # left, center, right, WASD
 omen-cli rgb brightness 60
-omen-cli rgb effect wave 6                    # static, breathing, wave, rainbow, spectrum
+omen-cli rgb effect wave 6                    # static, breathing, wave, colour-cycle, rainbow, spectrum, rainbow-breathing
 omen-cli gpu mode discrete                    # reboot to switch
 omen-cli winlock on
 omen-cli battery limit 80
@@ -138,6 +160,8 @@ omen-cli ryzen resume                         # after a crash hold
 omen-cli ryzen autotune standard              # find a stable all-core CO (quick|standard|thorough)
 omen-cli ryzen autotune apply                 # use its recommendation
 omen-cli doctor                               # what's loaded, for bug reports
+omen-cli board                                # what OMEN Control supports on this laptop
+omen-cli boards victus                        # known laptops matching "victus"
 ```
 
 ### Finding your Curve Optimizer values
@@ -206,7 +230,8 @@ Settings live in `/var/lib/omen-fand/state.db`.
 - **Yunus Emre YILMAZ ([OMEN Space](https://github.com/yunusemreyl/omen-space))**:
   the `hp-wmi.c` here (since omen-fan 3.0) is based on OMEN Space's driver (board support,
   kernel compatibility, fan safety, charge mode), and `hp-omen-extra.c` is
-  theirs unchanged. See [docs/hp-wmi-differences.md](docs/hp-wmi-differences.md)
+  theirs unchanged. The board list (docs/boards.md) comes from their board
+  database. See [docs/hp-wmi-differences.md](docs/hp-wmi-differences.md)
   for exactly what comes from where.
 - **[FlyGoat/RyzenAdj](https://github.com/FlyGoat/RyzenAdj)** for Ryzen SMU access.
 

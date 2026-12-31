@@ -48,8 +48,33 @@ pub fn show(app: &mut App, s: &Snapshot, ui: &mut Ui) {
     ui.add_space(14.0);
 
     card(ui, "Fan curve", Some("Drag points · double-click to add · right-click to remove · saves automatically"), |ui| {
-        let live = (s.live.avg_temp_c, s.live.duty_pct);
         let active = s.state.active_profile == profile.name && profile.fan_mode == FanMode::Curve && !profile.max_fan;
+        if s.state.capabilities.supports_dual_fan {
+            let mut separate = profile.gpu_curve.is_some();
+            row(ui, "Separate GPU fan curve", Some("The GPU fan follows the NVIDIA GPU's temperature (the CPU's while that GPU sleeps)"), |ui| {
+                if switch(ui, &mut separate).clicked() {
+                    let curve = separate.then(|| profile.curve.clone());
+                    app.edit_gpu_fan = separate;
+                    app.send(Request::SetGpuCurve { profile: profile.name.clone(), curve });
+                }
+            });
+            if profile.gpu_curve.is_some() {
+                ui.add_space(4.0);
+                if let Some(i) = segmented(ui, "fan_curve_target", &["CPU fan", "GPU fan"], Some(app.edit_gpu_fan as usize)) {
+                    app.edit_gpu_fan = i == 1;
+                }
+            }
+            ui.add_space(8.0);
+        }
+        let editing_gpu = app.curve.as_ref().is_some_and(|d| d.gpu);
+        let live = if editing_gpu {
+            match (s.live.gpu_fan_temp_c, s.live.gpu_fan_duty_pct) {
+                (Some(t), Some(d)) => (t, d),
+                _ => (s.live.avg_temp_c, s.live.duty_pct),
+            }
+        } else {
+            (s.live.avg_temp_c, s.live.duty_pct)
+        };
         if let Some(d) = &mut app.curve {
             let (changed, dragging) = curve_editor(ui, &mut d.curve, active.then_some(live));
             if changed {
@@ -66,7 +91,11 @@ pub fn show(app: &mut App, s: &Snapshot, ui: &mut Ui) {
                     let mut c = d.curve.clone();
                     c.normalize();
                     d.dirty = false;
-                    let req = Request::SetCurve { profile: d.profile.clone(), curve: c };
+                    let req = if d.gpu {
+                        Request::SetGpuCurve { profile: d.profile.clone(), curve: Some(c) }
+                    } else {
+                        Request::SetCurve { profile: d.profile.clone(), curve: c }
+                    };
                     app.send(req);
                 }
             }

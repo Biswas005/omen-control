@@ -137,6 +137,8 @@ pub struct Toast {
 
 pub struct CurveDraft {
     pub profile: String,
+    /// Editing the GPU fan's own curve (false = the CPU fan's / shared curve).
+    pub gpu: bool,
     pub curve: FanCurve,
     pub dirty: bool,
     pub dragging: bool,
@@ -161,6 +163,8 @@ pub struct App {
     pub offline: Option<String>,
     pub page: Page,
     pub edit_profile: String,
+    /// The fan editor shows the GPU fan's curve (when the profile has one).
+    pub edit_gpu_fan: bool,
     pub curve: Option<CurveDraft>,
     pub lighting: Option<LightingDraft>,
     pub tuning: Option<TuningDraft>,
@@ -188,6 +192,7 @@ impl App {
             offline: Some("Connecting…".into()),
             page: Page::Dashboard,
             edit_profile: String::new(),
+            edit_gpu_fan: false,
             curve: None,
             lighting: None,
             tuning: None,
@@ -232,11 +237,16 @@ impl App {
     /// Keep editable drafts in sync with the daemon unless the user is editing.
     fn sync_drafts(&mut self) {
         let Some(s) = &self.snapshot else { return };
-        if !self.curve.as_ref().is_some_and(|d| d.dirty || d.dragging) || self.curve.as_ref().is_some_and(|d| d.profile != self.edit_profile) {
+        let want_gpu = self.edit_gpu_fan
+            && s.state.profile(&self.edit_profile).is_some_and(|p| p.gpu_curve.is_some());
+        if !self.curve.as_ref().is_some_and(|d| d.dirty || d.dragging)
+            || self.curve.as_ref().is_some_and(|d| d.profile != self.edit_profile || d.gpu != want_gpu)
+        {
             if let Some(p) = s.state.profile(&self.edit_profile) {
                 self.curve = Some(CurveDraft {
                     profile: p.name.clone(),
-                    curve: p.curve.clone(),
+                    gpu: want_gpu,
+                    curve: if want_gpu { p.gpu_curve.clone().unwrap_or_default() } else { p.curve.clone() },
                     dirty: false,
                     dragging: false,
                     last_edit: Instant::now(),
@@ -265,7 +275,12 @@ impl App {
                 d.dirty = false;
                 let mut curve = d.curve.clone();
                 curve.normalize();
-                let _ = self.cmd_tx.send(Request::SetCurve { profile: d.profile.clone(), curve });
+                let req = if d.gpu {
+                    Request::SetGpuCurve { profile: d.profile.clone(), curve: Some(curve) }
+                } else {
+                    Request::SetCurve { profile: d.profile.clone(), curve }
+                };
+                let _ = self.cmd_tx.send(req);
             }
         }
         if let Some(d) = &mut self.lighting {

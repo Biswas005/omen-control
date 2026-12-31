@@ -1,0 +1,85 @@
+# Maintainer: Amardeep Biswas <amardeepbiswas9 at gmail dot com>
+#
+# Kept in github.com/Biswas005/omen-control (packaging/aur); the release
+# workflow sets pkgver and the checksum and publishes it to the AUR.
+
+pkgname=omen-control
+pkgver=4.0.0
+pkgrel=1
+pkgdesc="Fans, power profiles, keyboard RGB, battery limit, GPU switching and Ryzen Curve Optimizer for HP OMEN laptops"
+arch=('x86_64')
+url="https://github.com/Biswas005/omen-control"
+license=('GPL-3.0-only')
+depends=('dkms' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'fontconfig' 'libxkbcommon' 'libglvnd')
+makedepends=('cargo')
+optdepends=(
+    'linux-headers: build the driver for the stock kernel (or the headers of the kernel you run)'
+    'clang: build the driver for Clang-built kernels such as CachyOS'
+    'lld: build the driver for Clang-built kernels such as CachyOS'
+    'power-profiles-daemon: Power Saver / Balanced / Performance in the desktop'
+    'ryzenadj: Ryzen Curve Optimizer and power limits'
+    'ryzen_smu-dkms-git: lets ryzenadj reach the SMU without iomem=relaxed'
+    'nvidia-utils: NVIDIA temperature, power and power limit'
+)
+# Same binary names (omen-cli, omen-tray) and the same hp-wmi module.
+conflicts=('omen-space' 'omen-space-git' 'hp-omen-extra-dkms')
+install=omen-control.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/Biswas005/omen-control/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+_cargo_env() {
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    # Keep the build folder's path out of the binaries.
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/"
+}
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    _cargo_env
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    _cargo_env
+    cargo build --frozen --release --workspace
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    _cargo_env
+    cargo test --frozen --release --workspace
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+
+    local bin
+    for bin in omen-daemon omen-cli omen-ui omen-tray; do
+        install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
+    done
+
+    # Kernel modules: DKMS builds them for every kernel with headers, now and
+    # on kernel updates (pacman's dkms hook).
+    local src="$pkgdir/usr/src/omen-control-hp-wmi-$pkgver"
+    install -Dm644 -t "$src" driver/hp-wmi.c driver/hp-omen-extra.c driver/Kbuild
+    sed "s/@VERSION@/$pkgver/" driver/dkms.conf > "$src/dkms.conf"
+    sed -i "s/MODULE_VERSION(\"[^\"]*\")/MODULE_VERSION(\"$pkgver\")/" "$src/hp-wmi.c"
+    install -Dm644 packaging/modules-load.conf "$pkgdir/usr/lib/modules-load.d/omen-control.conf"
+
+    sed "s|@BINDIR@|/usr/bin|g" packaging/systemd/omen-daemon.service \
+        > omen-daemon.service
+    install -Dm644 omen-daemon.service "$pkgdir/usr/lib/systemd/system/omen-daemon.service"
+    install -Dm644 packaging/sysusers/omen-control.conf "$pkgdir/usr/lib/sysusers.d/omen-control.conf"
+
+    sed "s|@BINDIR@|/usr/bin|g" packaging/desktop/omen-control.desktop \
+        > omen-control.desktop
+    install -Dm644 omen-control.desktop "$pkgdir/usr/share/applications/omen-control.desktop"
+    install -Dm644 crates/omen-ui/assets/omen.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/omen-control.svg"
+
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 docs/boards.md "$pkgdir/usr/share/doc/$pkgname/boards.md"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

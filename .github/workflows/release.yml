@@ -21,6 +21,9 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,3 +99,50 @@ jobs:
             --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "OMEN Control nightly ($VERSION+${GITHUB_SHA::7})" \
             --notes "Automatic build of main at $GITHUB_SHA. Not a release: omen-control-setup update keeps you on the latest vX.Y.Z. To try it, extract omen-control-x86_64-unknown-linux-gnu.tar.gz and run sudo ./setup.sh inside. (omen-fan-*.tar.gz is the same build under the old name, for omen-fan 3.0 updaters.)"
+
+  # Publishes packaging/aur to the AUR after a stable release. Needs the
+  # repository secret AUR_SSH_PRIVATE_KEY: the private half of an SSH key
+  # added to the AUR account that maintains "omen-control". Without it this
+  # job only leaves a notice.
+  aur:
+    needs: release
+    if: needs.release.outputs.kind == 'stable'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: No AUR key
+        if: env.AUR_SSH_PRIVATE_KEY == ''
+        run: echo "::notice::AUR_SSH_PRIVATE_KEY isn't set, so v$VERSION wasn't published to the AUR."
+
+      - name: Publish omen-control to the AUR
+        if: env.AUR_SSH_PRIVATE_KEY != ''
+        run: |
+          pacman -Syu --noconfirm --needed git openssh pacman-contrib
+          useradd -m builder
+          install -d -m 700 -o builder -g builder /home/builder/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/.ssh/aur
+          printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n' > /home/builder/.ssh/config
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org > /home/builder/.ssh/known_hosts 2>/dev/null
+          cp packaging/aur/PKGBUILD packaging/aur/omen-control.install /home/builder/
+          chown -R builder:builder /home/builder
+          chmod 600 /home/builder/.ssh/aur /home/builder/.ssh/config
+          su builder -c '
+            set -euo pipefail
+            cd ~
+            git clone ssh://aur@aur.archlinux.org/omen-control.git aur
+            cp PKGBUILD omen-control.install aur/
+            cd aur
+            sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+            updpkgsums
+            makepkg --printsrcinfo > .SRCINFO
+            git add PKGBUILD omen-control.install .SRCINFO
+            if git diff --cached --quiet; then echo "AUR already at $VERSION"; exit 0; fi
+            git -c user.name="Amardeep Biswas" -c user.email="58628428+Biswas005@users.noreply.github.com" \
+              commit -m "Update to $VERSION"
+            git push origin HEAD:master
+          '

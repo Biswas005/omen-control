@@ -1,0 +1,34 @@
+# pacman install script for omen-control. Packages don't enable services or
+# change groups by themselves, so this says what to run.
+
+post_install() {
+    cat <<'MSG'
+
+==> OMEN Control installed. To finish:
+    1. Start the daemon, now and at every boot:
+         sudo systemctl enable --now omen-daemon
+    2. Use the app without sudo:
+         sudo usermod -aG omen "$USER"
+       then log out and back in.
+    3. Reboot, so the hp-wmi / hp-omen-extra drivers DKMS just built replace
+       the kernel's own hp-wmi.
+    Check your laptop with: omen-cli board   (and omen-cli doctor after the reboot)
+    Updates come from your AUR helper (yay -Syu), not omen-control-setup.
+
+MSG
+}
+
+post_upgrade() {
+    if systemctl is-active --quiet omen-daemon 2>/dev/null; then
+        systemctl try-restart omen-daemon >/dev/null 2>&1 || true
+        echo "==> omen-daemon restarted."
+    fi
+    echo "==> If the hp-wmi / hp-omen-extra drivers changed, reboot to load them."
+}
+
+post_remove() {
+    cat <<'MSG'
+==> OMEN Control removed. Its settings stay in /var/lib/omen-fand; delete it
+    by hand if you don't need them. Reboot to go back to the kernel's hp-wmi.
+MSG
+}

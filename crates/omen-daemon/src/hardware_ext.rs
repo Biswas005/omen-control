@@ -131,10 +131,34 @@ fn run_nvidia_smi(args: &[&str]) -> Option<String> {
     String::from_utf8_lossy(&output.stdout).lines().next().map(|s| s.to_string())
 }
 
+/// Is the NVIDIA GPU awake? Reads sysfs only. nvidia-smi wakes a GPU that
+/// runtime power management has put to sleep (Hybrid mode), which costs
+/// battery, so telemetry is only read while it's already awake. A GPU without
+/// runtime PM files is always on.
+pub fn nvidia_awake() -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/bus/pci/devices") else { return false };
+    for e in dir.flatten() {
+        let p = e.path();
+        let read = |f: &str| std::fs::read_to_string(p.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+        if read("vendor") != "0x10de" || !read("class").starts_with("0x03") {
+            continue;
+        }
+        return match std::fs::read_to_string(p.join("power/runtime_status")) {
+            Ok(s) => s.trim() == "active",
+            Err(_) => true,
+        };
+    }
+    false
+}
+
 /// Core temp + power in one call (always supported on NVIDIA); hotspot is
 /// queried separately since it's only present on newer driver branches and
-/// we don't want one unsupported field to break the whole reading.
+/// we don't want one unsupported field to break the whole reading. None while
+/// the GPU sleeps (see `nvidia_awake`).
 pub fn read_gpu_telemetry() -> Option<GpuTelemetry> {
+    if !nvidia_awake() {
+        return None;
+    }
     let core = run_nvidia_smi(&["--query-gpu=temperature.gpu,power.draw", "--format=csv,noheader,nounits"])?;
     let parts: Vec<&str> = core.split(',').map(|s| s.trim()).collect();
     let temp_c: f32 = parts.first()?.parse().ok()?;

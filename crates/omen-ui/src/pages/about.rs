@@ -9,7 +9,19 @@ pub fn show(app: &mut App, s: &Snapshot, ui: &mut Ui) {
             crate::logo(ui, 56.0);
             ui.add_space(6.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new(&caps.board_name).font(bold(20.0)));
+                let known = caps.board_id.as_deref().and_then(omen_core::boards::board);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(known.map_or(caps.board_name.as_str(), |b| b.model.as_str())).font(bold(20.0)));
+                    let (text, colour) = match known.map(|b| b.status) {
+                        Some(boards::BoardStatus::Tested) => ("Tested", GREEN),
+                        Some(boards::BoardStatus::Supported) => ("Supported", BLUE),
+                        Some(boards::BoardStatus::Listed) => ("Listed", YELLOW),
+                        None => ("Not in the board list", MUTED),
+                    };
+                    ui.scope(|ui| chip(ui, text, colour))
+                        .response
+                        .on_hover_text(known.map_or("Features come from what the driver reports", |b| b.status.label()));
+                });
                 ui.add_space(-6.0);
                 ui.label(
                     RichText::new(format!(

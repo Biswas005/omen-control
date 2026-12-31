@@ -27,6 +27,42 @@ mod lighting;
 mod ryzen;
 use hardware_ext as hwext;
 
+/// Fan duty a curve asks for, with the profile's on/off hysteresis, minimum
+/// spin, critical temperature and duty levels. `applied` is the fan's current
+/// duty (0 = stopped), `raw` the latest temperature, `avg` the smoothed one.
+fn curve_target(curve: &FanCurve, t: &ControlTuning, applied: f32, raw: f32, avg: f32) -> f32 {
+    if raw >= t.critical_temp_c || avg >= t.critical_temp_c {
+        return 100.0;
+    }
+    if applied <= 0.0 && avg < t.on_temp_c {
+        return 0.0;
+    }
+    if applied > 0.0 && avg < t.off_temp_c {
+        return 0.0;
+    }
+    let mut target = curve.duty_for_temp(avg.clamp(45.0, 90.0));
+    if target > 0.0 {
+        target = target.max(t.min_spin_pct);
+    }
+    quantize_pct(target, t.levels)
+}
+
+/// One tick of ramping from `current` toward `target` within the profile's
+/// ramp limits; None when the fan doesn't need a new value.
+fn ramp_step(current: f32, target: f32, t: &ControlTuning) -> Option<f32> {
+    let delta = target - current;
+    if delta.abs() < 0.5 {
+        return None;
+    }
+    let next = if delta > 0.0 {
+        current + delta.min(t.ramp_up_pct_per_tick)
+    } else {
+        current + delta.max(-t.ramp_down_pct_per_tick)
+    };
+    let applied = quantize_pct(next.clamp(0.0, 100.0), t.levels);
+    ((applied - current).abs() >= 0.5).then_some(applied)
+}
+
 /// After the charger is plugged back in, the NVIDIA driver can stay at its
 /// battery power limit although cTGP (set by the driver per power profile)
 /// still reads on, and writing 1 again changes nothing it notices. Turning
@@ -242,6 +278,11 @@ struct Daemon {
     gpu_info: GpuInfo,
     autotune: autotune::Autotune,
     boost: boost::BoostGuard,
+    // GPU fan with its own curve
+    gpu_temp_history: VecDeque<f32>,
+    applied_gpu_pct: f32,
+    gpu_fan_temp: Option<f32>,
+    gpu_fan_separate: bool,
 }
 
 impl Daemon {
@@ -294,6 +335,10 @@ impl Daemon {
             resume: ryzen::ResumeDetector::new(),
             last_slow_tick: Instant::now() - SLOW_TICK,
             boost: boost::BoostGuard::new(),
+            gpu_temp_history: VecDeque::new(),
+            applied_gpu_pct: 0.0,
+            gpu_fan_temp: None,
+            gpu_fan_separate: false,
             charge_mode: None,
             win_lock: None,
             rgb,
@@ -385,9 +430,21 @@ impl Daemon {
                     self.max_fan_active = false;
                     let target = self.compute_curve_target(&profile, raw, avg);
                     self.apply_target(target, &profile)?;
+                    self.drive_gpu_fan(&profile, raw)?;
                 }
                 FanMode::Max => unreachable!(),
             }
+        }
+
+        let separate_wanted = !profile.max_fan
+            && profile.fan_mode == FanMode::Curve
+            && profile.gpu_curve.is_some()
+            && self.hw.pwm2.is_some();
+        if self.gpu_fan_separate && !separate_wanted {
+            self.hw.relink_fans()?;
+            self.gpu_fan_separate = false;
+            self.gpu_fan_temp = None;
+            self.gpu_temp_history.clear();
         }
 
         self.tick_count += 1;
@@ -514,41 +571,46 @@ impl Daemon {
     }
 
     fn compute_curve_target(&self, profile: &Profile, raw: f32, avg: f32) -> f32 {
-        let t = &profile.tuning;
-        if raw >= t.critical_temp_c || avg >= t.critical_temp_c {
-            return 100.0;
-        }
-        if self.applied_duty_pct <= 0.0 && avg < t.on_temp_c {
-            return 0.0;
-        }
-        if self.applied_duty_pct > 0.0 && avg < t.off_temp_c {
-            return 0.0;
-        }
-
-        let mut target = profile.curve.duty_for_temp(avg.clamp(45.0, 90.0));
-        if target > 0.0 {
-            target = target.max(t.min_spin_pct);
-        }
-        quantize_pct(target, t.levels)
+        curve_target(&profile.curve, &profile.tuning, self.applied_duty_pct, raw, avg)
     }
 
     fn apply_target(&mut self, target: f32, profile: &Profile) -> Result<()> {
-        let t = &profile.tuning;
-        let current = self.applied_duty_pct;
-        let delta = target - current;
-        if delta.abs() < 0.5 {
-            return Ok(());
-        }
-        let next = if delta > 0.0 {
-            current + delta.min(t.ramp_up_pct_per_tick)
-        } else {
-            current + delta.max(-t.ramp_down_pct_per_tick)
-        };
-        let applied = quantize_pct(next.clamp(0.0, 100.0), t.levels);
-        if (applied - self.applied_duty_pct).abs() >= 0.5 {
+        if let Some(applied) = ramp_step(self.applied_duty_pct, target, &profile.tuning) {
             self.hw.set_manual_pct(applied)?;
             self.applied_duty_pct = applied;
         }
+        Ok(())
+    }
+
+    /// The GPU fan's own curve, when the profile has one and the driver
+    /// exposes pwm2. It follows the NVIDIA GPU's temperature while that GPU is
+    /// awake (no waking it), otherwise the CPU's, which shares the heatpipes.
+    fn drive_gpu_fan(&mut self, profile: &Profile, cpu_raw: f32) -> Result<()> {
+        let Some(curve) = profile.gpu_curve.as_ref().filter(|_| self.hw.pwm2.is_some()) else {
+            return Ok(());
+        };
+        if !self.gpu_fan_separate {
+            // Until now the GPU fan followed the CPU fan: ramp on from there.
+            self.applied_gpu_pct = self.applied_duty_pct;
+            self.gpu_temp_history.clear();
+        }
+        let raw = self.gpu_cache.as_ref().map(|g| g.temp_c).filter(|t| *t > 0.0).unwrap_or(cpu_raw);
+        self.gpu_temp_history.push_back(raw);
+        while self.gpu_temp_history.len() > profile.tuning.moving_average_window.max(1) {
+            self.gpu_temp_history.pop_front();
+        }
+        let avg = self.gpu_temp_history.iter().sum::<f32>() / self.gpu_temp_history.len() as f32;
+        self.gpu_fan_temp = Some(avg);
+        let target = curve_target(curve, &profile.tuning, self.applied_gpu_pct, raw, avg);
+        let first = !self.gpu_fan_separate;
+        if let Some(applied) = ramp_step(self.applied_gpu_pct, target, &profile.tuning) {
+            self.hw.set_gpu_pct(applied)?;
+            self.applied_gpu_pct = applied;
+        } else if first {
+            // Take the GPU fan over even when its duty doesn't change.
+            self.hw.set_gpu_pct(self.applied_gpu_pct)?;
+        }
+        self.gpu_fan_separate = true;
         Ok(())
     }
 
@@ -665,6 +727,9 @@ impl Daemon {
                 ryzen: self.ryzen.status.clone(),
                 gpu: self.gpu_info.clone(),
                 autotune: self.autotune.status.clone(),
+                gpu_fan_duty_pct: self.gpu_fan_separate.then_some(self.applied_gpu_pct),
+                gpu_fan_temp_c: self.gpu_fan_separate.then_some(self.gpu_fan_temp).flatten(),
+                gpu_rpm: self.hw.read_rpm2(),
             },
         }
     }
@@ -734,6 +799,18 @@ impl Daemon {
                     curve.normalize();
                     let p = self.state.profile_mut(&profile).context("unknown profile")?;
                     p.curve = curve;
+                    save_state_db(&self.db_path, &self.state)?;
+                }
+                Request::SetGpuCurve { profile, curve } => {
+                    anyhow::ensure!(
+                        curve.is_none() || self.hw.pwm2.is_some(),
+                        "this laptop's driver can't set the GPU fan on its own"
+                    );
+                    let p = self.state.profile_mut(&profile).context("unknown profile")?;
+                    p.gpu_curve = curve.map(|mut c| {
+                        c.normalize();
+                        c
+                    });
                     save_state_db(&self.db_path, &self.state)?;
                 }
                 Request::SetMaxFan { profile, enabled } => {
@@ -904,7 +981,10 @@ struct Hardware {
     caps: Capabilities,
     pwm_enable: Option<PathBuf>,
     pwm: Option<PathBuf>,
+    /// GPU fan's own control (hp-wmi exposes it when the fan table has two fans).
+    pwm2: Option<PathBuf>,
     rpm: Option<PathBuf>,
+    rpm2: Option<PathBuf>,
     temp: Option<PathBuf>,
     platform_profile: Option<PathBuf>,
     graphics_mode: Option<PathBuf>,
@@ -967,13 +1047,16 @@ impl Hardware {
             lightbar_zones: 0,
             supports_win_lock: false,
             cpu_cores: 0,
+            supports_dual_fan: hwmon.as_ref().is_some_and(|h| h.join("pwm2").exists()),
         };
         let power_online = detect_power();
         Self {
             caps,
             pwm_enable: hwmon.as_ref().map(|h| h.join("pwm1_enable")).filter(|p| p.exists()),
             pwm: hwmon.as_ref().map(|h| h.join("pwm1")).filter(|p| p.exists()),
+            pwm2: hwmon.as_ref().map(|h| h.join("pwm2")).filter(|p| p.exists()),
             rpm: hwmon.as_ref().map(|h| h.join("fan1_input")).filter(|p| p.exists()),
+            rpm2: hwmon.as_ref().map(|h| h.join("fan2_input")).filter(|p| p.exists()),
             temp,
             platform_profile: platform_profile.exists().then_some(platform_profile),
             graphics_mode: graphics_mode.exists().then_some(graphics_mode),
@@ -990,6 +1073,40 @@ impl Hardware {
 
     fn read_rpm(&self) -> Option<u32> {
         fs::read_to_string(self.rpm.as_ref()?).ok()?.trim().parse().ok()
+    }
+
+    fn read_rpm2(&self) -> Option<u32> {
+        fs::read_to_string(self.rpm2.as_ref()?).ok()?.trim().parse().ok()
+    }
+
+    /// Manual fan mode, written only when it isn't already: writing it makes
+    /// hp-wmi link the GPU fan back to the CPU fan.
+    fn ensure_manual(&self) -> Result<()> {
+        if let Some(p) = &self.pwm_enable {
+            if fs::read_to_string(p).map(|s| s.trim() != "1").unwrap_or(true) {
+                fs::write(p, b"1")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// GPU fan duty on its own (needs manual mode; pwm1 then only moves the CPU fan).
+    fn set_gpu_pct(&self, pct: f32) -> Result<()> {
+        let Some(p) = &self.pwm2 else { return Ok(()) };
+        self.ensure_manual()?;
+        let pwm = ((pct.clamp(0.0, 100.0) / 100.0) * 255.0).round() as u8;
+        fs::write(p, pwm.to_string())?;
+        Ok(())
+    }
+
+    /// Make the GPU fan follow the CPU fan again (hp-wmi relinks them when the
+    /// fan mode is written).
+    fn relink_fans(&self) -> Result<()> {
+        if let Some(p) = &self.pwm_enable {
+            let mode = fs::read_to_string(p).unwrap_or_default();
+            fs::write(p, mode.trim())?;
+        }
+        Ok(())
     }
 
     fn read_power_source(&self) -> PowerSource {
@@ -1012,9 +1129,7 @@ impl Hardware {
 
     fn set_manual_pct(&self, pct: f32) -> Result<()> {
         let _ = self.set_max_fan(false);
-        if let Some(p) = &self.pwm_enable {
-            fs::write(p, b"1")?;
-        }
+        self.ensure_manual()?;
         if let Some(p) = &self.pwm {
             let pwm = ((pct.clamp(0.0, 100.0) / 100.0) * 255.0).round() as u8;
             fs::write(p, pwm.to_string())?;
@@ -1193,4 +1308,31 @@ fn save_state_db(path: &Path, state: &AppState) -> Result<()> {
         params![json],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod fan_logic_tests {
+    use super::*;
+
+    #[test]
+    fn curve_target_keeps_hysteresis_and_critical() {
+        let t = ControlTuning::default();
+        let c = FanCurve::default();
+        // Below the on-temperature a stopped fan stays stopped.
+        assert_eq!(curve_target(&c, &t, 0.0, 44.0, 44.0), 0.0);
+        // Between off and on a running fan keeps running.
+        assert!(curve_target(&c, &t, 40.0, 44.0, 44.0) > 0.0);
+        // Critical temperature: full speed whatever the smoothing says.
+        assert_eq!(curve_target(&c, &t, 40.0, t.critical_temp_c, 60.0), 100.0);
+    }
+
+    #[test]
+    fn ramp_step_respects_limits() {
+        let t = ControlTuning::default();
+        let up = ramp_step(40.0, 100.0, &t).unwrap();
+        assert!(up > 40.0 && up <= 40.0 + t.ramp_up_pct_per_tick + 7.0, "{up}");
+        let down = ramp_step(80.0, 0.0, &t).unwrap();
+        assert!(down < 80.0 && down >= 80.0 - t.ramp_down_pct_per_tick - 7.0, "{down}");
+        assert_eq!(ramp_step(50.0, 50.2, &t), None);
+    }
 }
