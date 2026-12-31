@@ -221,13 +221,17 @@ fn rgb_cmd(args: &[String]) -> Result<()> {
         }
         Some("off") => l.brightness_pct = 0,
         Some("effect") => {
-            let name = args.get(1).context("usage: omen-cli rgb effect <static|breathing|wave|rainbow|spectrum> [speed 1-10]")?;
+            let name = args.get(1).context(
+                "usage: omen-cli rgb effect <static|breathing|wave|colour-cycle|rainbow|spectrum|rainbow-breathing> [speed 1-10]",
+            )?;
             l.effect = match name.as_str() {
                 "static" => LightingEffect::Static,
                 "breathing" | "breathe" => LightingEffect::Breathing,
                 "wave" => LightingEffect::Wave,
                 "rainbow" => LightingEffect::RainbowWave,
-                "spectrum" | "cycle" => LightingEffect::Spectrum,
+                "spectrum" => LightingEffect::Spectrum,
+                "colour-cycle" | "color-cycle" | "cycle" => LightingEffect::ColourCycle,
+                "rainbow-breathing" | "breathing-rainbow" => LightingEffect::BreathingRainbow,
                 other => bail!("unknown effect '{other}'"),
             };
             if let Some(sp) = args.get(2) {

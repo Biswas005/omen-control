@@ -7,7 +7,13 @@ omen-fan up to 2.x shipped `Driver/hp-wmi.c` (2,935 lines). OMEN Space ships
 `driver/hp-wmi.c` (4,476 lines) plus `driver/hp-omen-extra.c`. omen-fan 3.0
 ships `driver/hp-wmi.c` built from OMEN Space's driver (v2.8.1, commit
 `dd9080c`) with omen-fan's own changes put back on top, and OMEN Space's
-`hp-omen-extra.c` unchanged.
+`hp-omen-extra.c` unchanged. OMEN Control 3.2 merges OMEN Space's driver
+again, at v2.9.1 (commit `281ece6`, 30 Dec 2026): upstream board sync and
+dual-channel `pwm2`, HyperX OMEN 16-am2xxx (8F1D), the thermal keep-alive
+stopping after repeated -EINVAL, Victus S max-fan RPM through WMI 0x2E, the
+OMEN Transcend 14 cTGP fix, P1-P6 macro keys on 17" boards, and spaced-out
+keyboard light commands in `hp-omen-extra.c`, with OMEN Control's changes kept
+on top.
 
 ## What omen-fan 2.x changed vs mainline
 

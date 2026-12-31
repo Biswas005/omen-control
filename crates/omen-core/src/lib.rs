@@ -322,15 +322,22 @@ pub enum LightingEffect {
     RainbowWave,
     /// All zones cycle through the colour wheel together.
     Spectrum,
+    /// The whole keyboard fades through the zone colours in turn (two colours
+    /// set = a two-colour fade; one colour = a slow pulse).
+    ColourCycle,
+    /// The keyboard breathes while the colour moves round the wheel.
+    BreathingRainbow,
 }
 
 impl LightingEffect {
-    pub const ALL: [LightingEffect; 5] = [
+    pub const ALL: [LightingEffect; 7] = [
         LightingEffect::Static,
         LightingEffect::Breathing,
         LightingEffect::Wave,
+        LightingEffect::ColourCycle,
         LightingEffect::RainbowWave,
         LightingEffect::Spectrum,
+        LightingEffect::BreathingRainbow,
     ];
 
     pub fn label(self) -> &'static str {
@@ -340,6 +347,8 @@ impl LightingEffect {
             Self::Wave => "Colour wave",
             Self::RainbowWave => "Rainbow wave",
             Self::Spectrum => "Spectrum",
+            Self::ColourCycle => "Colour cycle",
+            Self::BreathingRainbow => "Rainbow breathing",
         }
     }
 
@@ -349,7 +358,7 @@ impl LightingEffect {
 
     /// Whether the effect uses the per-zone colours.
     pub fn uses_colors(self) -> bool {
-        matches!(self, Self::Static | Self::Breathing | Self::Wave)
+        matches!(self, Self::Static | Self::Breathing | Self::Wave | Self::ColourCycle)
     }
 }
 
@@ -402,6 +411,27 @@ impl KeyboardLighting {
                 }
                 LightingEffect::RainbowWave => hsv((t * speed * 0.035 + i as f32 / n as f32 * 0.6).fract()),
                 LightingEffect::Spectrum => hsv((t * speed * 0.03).fract()),
+                LightingEffect::ColourCycle => {
+                    // Distinct zone colours in order; a single colour fades to 8 %.
+                    let mut colours: Vec<Rgb> = Vec::new();
+                    for c in palette {
+                        if !colours.contains(c) {
+                            colours.push(*c);
+                        }
+                    }
+                    if colours.len() == 1 {
+                        colours.push(scale(colours[0], 0.08));
+                    }
+                    let pos = (t * speed * 0.08).rem_euclid(colours.len() as f32);
+                    let a = pos.floor() as usize % colours.len();
+                    mix(colours[a], colours[(a + 1) % colours.len()], smooth(pos.fract()))
+                }
+                LightingEffect::BreathingRainbow => {
+                    let period = 6.5 - speed * 0.5;
+                    let phase = (t / period).fract();
+                    let level = 0.04 + 0.96 * (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos()).powf(1.6);
+                    scale(hsv((t * speed * 0.012).fract()), level)
+                }
             })
             .collect()
     }
@@ -505,6 +535,9 @@ pub struct GpuInfo {
     /// Mode this boot started in.
     pub boot_mode: Option<GpuMux>,
     pub supported: Vec<GpuMux>,
+    /// Known board without a MUX switch: only Hybrid can be set.
+    #[serde(default)]
+    pub locked: bool,
     pub reboot_pending: bool,
     /// Which GPU actually drives the internal panel right now.
     pub routing: Option<GpuMux>,
@@ -806,6 +839,31 @@ pub fn quantize_pct(v: f32, steps: u8) -> f32 {
     let levels = steps.max(2) as f32;
     let bucket = 100.0 / (levels - 1.0);
     (v / bucket).round() * bucket
+}
+
+#[cfg(test)]
+mod colour_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn colour_cycle_fades_between_the_zone_colours() {
+        let l = KeyboardLighting {
+            zones: vec![[255, 0, 0], [0, 0, 255], [255, 0, 0], [0, 0, 255]],
+            brightness_pct: 100,
+            effect: LightingEffect::ColourCycle,
+            speed: 5,
+        };
+        // All zones show the same colour at any moment.
+        let f = l.frame(0.7);
+        assert!(f.iter().all(|c| *c == f[0]));
+        // At t = 0 it is the first colour; half a step later, half way to blue.
+        assert_eq!(l.frame(0.0)[0], [255, 0, 0]);
+        let mid = l.frame(0.5 / (5.0 * 0.08))[0];
+        assert!(mid[0] > 100 && mid[2] > 100, "{mid:?}");
+        // One colour pulses instead of standing still.
+        let one = KeyboardLighting { zones: vec![[0, 255, 0]; 4], ..l.clone() };
+        assert_ne!(one.frame(0.0)[0], one.frame(1.0 / (5.0 * 0.08))[0]);
+    }
 }
 
 #[cfg(test)]

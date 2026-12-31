@@ -169,7 +169,45 @@ aur_install() {
     return 1
 }
 
-clang_kernel() { grep -qi clang /proc/version; }
+# Was kernel $1 (default: the running one) built with Clang? Its .config says;
+# without one, /proc/version does for the running kernel.
+clang_kernel() {
+    local k=${1:-$(uname -r)} cfg
+    cfg="/lib/modules/$k/build/.config"
+    if [[ -r $cfg ]]; then grep -qs '^CONFIG_CC_IS_CLANG=y' "$cfg"; return; fi
+    [[ $k == "$(uname -r)" ]] && grep -qi clang /proc/version
+}
+
+# Remove every version of a DKMS package, broken ones included. Goes by the
+# folders under /var/lib/dkms, not `dkms status`, which fails on a broken entry
+# and would leave it to break the next install (OMEN Space #487).
+dkms_purge() {
+    local name=$1 d v
+    if [[ -d /var/lib/dkms/$name ]]; then
+        for d in /var/lib/dkms/"$name"/*/; do
+            [[ -d $d ]] || continue
+            v="$(basename "$d")"
+            [[ $v == original_module ]] && continue
+            if have dkms; then dkms remove "$name/$v" --all >/dev/null 2>&1 || true; fi
+            rm -rf "$d"
+        done
+        find "/var/lib/dkms/$name" -maxdepth 1 -xtype l -delete 2>/dev/null || true
+        rmdir "/var/lib/dkms/$name" 2>/dev/null || true
+    fi
+    rm -rf /usr/src/"$name"-*
+}
+
+# Installed kernels that have headers, the running one first.
+kernels_with_headers() {
+    local run k
+    run="$(uname -r)"
+    [[ -e /lib/modules/$run/build/Makefile ]] && echo "$run"
+    for k in /lib/modules/*/; do
+        k="$(basename "$k")"
+        [[ $k != "$run" && -e /lib/modules/$k/build/Makefile ]] && echo "$k"
+    done
+    return 0
+}
 
 # -------------------------------------------------------------- migration ---
 # omen-fan was renamed OMEN Control (omen-control) in 3.1. Take over an
@@ -185,11 +223,7 @@ remove_old_names() {
     if [[ -f /etc/modules-load.d/omen-fan-ryzen_smu.conf ]]; then
         mv /etc/modules-load.d/omen-fan-ryzen_smu.conf /etc/modules-load.d/omen-control-ryzen_smu.conf
     fi
-    if have dkms; then
-        for v in $(dkms status 2>/dev/null | awk -F'[/,: ]+' '$1=="omen-fan-hp-wmi"{print $2}' | sort -u); do
-            dkms remove "omen-fan-hp-wmi/$v" --all >/dev/null 2>&1 || true
-        done
-    fi
+    dkms_purge omen-fan-hp-wmi
     rm -rf /usr/src/omen-fan-hp-wmi-* /lib/modules/*/updates/omen-fan /opt/omen-fan "$OLD_CONF_DIR"
     sed -i 's/^Icon=omen-fan$/Icon=omen-control/' /home/*/.config/autostart/omen-tray.desktop 2>/dev/null || true
 }
@@ -204,13 +238,10 @@ check_conflicts() {
             ok "omen-space-daemon disabled (re-enable with: systemctl enable --now omen-space-daemon)"
         fi
     fi
-    if have dkms && dkms status 2>/dev/null | grep -q '^hp-omen-extra'; then
+    if [[ -d /var/lib/dkms/hp-omen-extra ]] || { have dkms && dkms status 2>/dev/null | grep -q '^hp-omen-extra'; }; then
         warn "OMEN Space's DKMS driver (hp-omen-extra) is installed; it ships its own hp-wmi.ko."
         if ask "Remove it so OMEN Control's drivers are used?" y; then
-            local v
-            for v in $(dkms status 2>/dev/null | awk -F'[/,: ]+' '/^hp-omen-extra/{print $2}' | sort -u); do
-                dkms remove "hp-omen-extra/$v" --all || true
-            done
+            dkms_purge hp-omen-extra
             ok "Removed OMEN Space's DKMS driver"
         fi
     fi
@@ -295,7 +326,9 @@ req_headers() {
 }
 
 req_clang() {
-    clang_kernel || return 0
+    local k need=0
+    for k in $(kernels_with_headers); do clang_kernel "$k" && need=1; done
+    [[ $need == 1 ]] || return 0
     if have clang && have ld.lld; then req_row ok "clang + lld" "$(command -v clang), kernel built with clang"; return 0; fi
     [[ $CHECK_ONLY == 1 ]] && { req_missing "clang + lld" "clang lld llvm"; return; }
     pkg_install clang lld llvm || true
@@ -427,10 +460,7 @@ install_ryzen_smu() {
     have dkms && have make || return 1
     have git || pkg_install git || return 1
     log "Building ryzen_smu with DKMS (github.com/amkillam/ryzen_smu)"
-    local v
-    for v in $(dkms status 2>/dev/null | awk -F'[/,: ]+' '$1=="ryzen_smu"{print $2}' | sort -u); do
-        dkms remove "ryzen_smu/$v" --all >/dev/null 2>&1 || true   # a broken earlier attempt
-    done
+    dkms_purge ryzen_smu   # a broken earlier attempt
     local tmp rc=0; tmp="$(mktemp -d)"
     git clone -q --depth 1 https://github.com/amkillam/ryzen_smu "$tmp/ryzen_smu" || rc=1
     if [[ $rc == 0 ]]; then
@@ -618,11 +648,7 @@ install_driver() {
     if have dkms; then
         log "Installing kernel modules with DKMS ($DKMS_NAME $ver)"
         local src="/usr/src/$DKMS_NAME-$ver"
-        local v
-        for v in $(dkms status 2>/dev/null | awk -F'[/,: ]+' -v n="$DKMS_NAME" '$1==n{print $2}' | sort -u); do
-            dkms remove "$DKMS_NAME/$v" --all >/dev/null 2>&1 || true
-        done
-        rm -rf "$src"
+        dkms_purge "$DKMS_NAME"
         install -d "$src"
         cp "$SRC_DIR"/driver/{hp-wmi.c,hp-omen-extra.c,Kbuild} "$src/"
         sed "s/@VERSION@/$ver/" "$SRC_DIR/driver/dkms.conf" > "$src/dkms.conf"
@@ -631,15 +657,28 @@ install_driver() {
         if ! dkms install -m "$DKMS_NAME" -v "$ver" -k "$kver" --force; then
             die "DKMS build failed; see /var/lib/dkms/$DKMS_NAME/$ver/build/make.log"
         fi
-        ok "Kernel modules installed (rebuilt automatically on kernel updates)"
+        # The other installed kernels too (an LTS next to the main one), so
+        # booting either one gets the driver. Their failures don't stop setup.
+        local k others=() failed=()
+        for k in $(kernels_with_headers); do
+            [[ $k == "$kver" ]] && continue
+            if dkms install -m "$DKMS_NAME" -v "$ver" -k "$k" --force >/dev/null 2>&1; then
+                others+=("$k")
+            else
+                failed+=("$k")
+            fi
+        done
+        ok "Kernel modules installed for $kver${others[*]:+ and ${others[*]}} (rebuilt automatically on kernel updates)"
+        [[ ${#failed[@]} -eq 0 ]] ||
+            warn "Couldn't build for ${failed[*]}; see /var/lib/dkms/$DKMS_NAME/$ver/<kernel>/x86_64/log/make.log"
     else
         warn "DKMS not available; building for the running kernel only ($kver)"
         local tmp; tmp="$(mktemp -d)"
         cp "$SRC_DIR"/driver/{hp-wmi.c,hp-omen-extra.c,Kbuild} "$tmp/"
         sed -i "s/MODULE_VERSION(\"[^\"]*\")/MODULE_VERSION(\"$ver\")/" "$tmp/hp-wmi.c"
-        local llvm=()
-        clang_kernel && llvm=(LLVM=1)
-        make "${llvm[@]}" -C "/lib/modules/$kver/build" M="$tmp" modules >/dev/null
+        local llvm=""
+        clang_kernel "$kver" && llvm=1
+        make LLVM="$llvm" -C "/lib/modules/$kver/build" M="$tmp" modules >/dev/null
         install -Dm644 "$tmp/hp-wmi.ko" "/lib/modules/$kver/updates/omen-control/hp-wmi.ko"
         install -Dm644 "$tmp/hp-omen-extra.ko" "/lib/modules/$kver/updates/omen-control/hp-omen-extra.ko"
         rm -rf "$tmp"
@@ -713,7 +752,7 @@ cmd_install() {
     fi
 
     log "${C_B}OMEN Control $(workspace_version "$SRC_DIR")${C_R} → $(pkg_manager), kernel $(uname -r)"
-    if [[ -f $OLD_CONF_DIR/install.conf ]] || { have dkms && dkms status 2>/dev/null | grep -q '^omen-fan-hp-wmi'; }; then
+    if [[ -f $OLD_CONF_DIR/install.conf || -d /var/lib/dkms/omen-fan-hp-wmi ]]; then
         log "Taking over the omen-fan install (renamed OMEN Control; your settings stay)"
     fi
     remove_old_names
@@ -817,13 +856,7 @@ cmd_uninstall() {
     rm -f /home/*/.config/autostart/omen-tray.desktop
     rm -f /usr/share/applications/omen-control.desktop /usr/share/icons/hicolor/scalable/apps/omen-control.svg
     rm -f /etc/modules-load.d/omen-control.conf /run/omen-fand.sock "$STATE_DIR/ryzen.armed"
-    if have dkms; then
-        local v
-        for v in $(dkms status 2>/dev/null | awk -F'[/,: ]+' -v n="$DKMS_NAME" '$1==n{print $2}' | sort -u); do
-            dkms remove "$DKMS_NAME/$v" --all >/dev/null 2>&1 || true
-            rm -rf "/usr/src/$DKMS_NAME-$v"
-        done
-    fi
+    dkms_purge "$DKMS_NAME"
     rm -rf /lib/modules/*/updates/omen-control
     depmod -a || true
     systemctl daemon-reload

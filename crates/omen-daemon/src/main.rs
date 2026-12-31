@@ -27,6 +27,33 @@ mod lighting;
 mod ryzen;
 use hardware_ext as hwext;
 
+/// After the charger is plugged back in, the NVIDIA driver can stay at its
+/// battery power limit although cTGP (set by the driver per power profile)
+/// still reads on, and writing 1 again changes nothing it notices. Turning
+/// cTGP off for 2 s and on again makes it re-read the limit (OMEN Space #486).
+/// The profile still decides: cTGP only goes back on if it is still
+/// Performance afterwards.
+fn rearm_gpu_ctgp() {
+    const TGP: &str = "/sys/devices/platform/hp-wmi/gpu_tgp";
+    const PROFILE: &str = "/sys/firmware/acpi/platform_profile";
+    let on = |p: &str| fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default();
+    if on(TGP) != "1" {
+        return;
+    }
+    thread::spawn(move || {
+        if fs::write(TGP, "0").is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_secs(2));
+        if on(PROFILE) == "performance" {
+            match fs::write(TGP, "1") {
+                Ok(()) => info!("charger attached: re-armed GPU cTGP so NVIDIA picks up the AC power limit"),
+                Err(err) => warn!("re-arming GPU cTGP: {err}"),
+            }
+        }
+    });
+}
+
 /// Slow housekeeping (charge limiter, resume check) runs this often.
 const SLOW_TICK: Duration = Duration::from_secs(10);
 
@@ -530,7 +557,11 @@ impl Daemon {
         if current == self.power_source {
             return Ok(());
         }
+        let plugged_in = self.power_source == PowerSource::Battery && current == PowerSource::AC;
         self.power_source = current.clone();
+        if plugged_in {
+            rearm_gpu_ctgp();
+        }
         if !self.state.battery_behavior.enabled {
             return Ok(());
         }

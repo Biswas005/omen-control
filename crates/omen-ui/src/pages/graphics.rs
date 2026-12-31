@@ -55,6 +55,15 @@ pub fn show(app: &mut App, s: &Snapshot, ui: &mut Ui) {
         diagram(ui, &g, running, t, s);
         ui.add_space(14.0);
 
+        if g.locked {
+            callout(
+                ui,
+                YELLOW,
+                "Only Hybrid on this laptop",
+                "This model has no MUX switch even though its BIOS lists one, so switching could leave the screen dark. Hybrid stays available to recover if it was changed.",
+            );
+            ui.add_space(10.0);
+        }
         let modes: Vec<GpuMux> = GpuMux::ALL.into_iter().filter(|m| g.supported.contains(m)).collect();
         if let Some(m) = slide_switch(ui, &modes, next) {
             if m != next {

@@ -168,20 +168,27 @@ fn effect_card(app: &mut App, ui: &mut Ui) {
     let Some(d) = &mut app.lighting else { return };
     let mut edited = false;
     card(ui, "Effect", None, |ui| {
+        // As many tiles per row as fit (at least 3), wrapping onto more rows.
         let n = LightingEffect::ALL.len();
-        ui.columns(n, |cols| {
-            for (col, effect) in cols.iter_mut().zip(LightingEffect::ALL) {
-                let mut preview = d.lighting.clone();
-                preview.effect = effect;
-                if effect_tile(col, effect, &preview.frame(t), d.lighting.effect == effect) {
-                    d.lighting.effect = effect;
-                    if d.lighting.brightness_pct == 0 {
-                        d.lighting.brightness_pct = 100;
-                    }
-                    edited = true;
-                }
+        let per_row = ((ui.available_width() / 118.0).floor() as usize).clamp(3, n);
+        for (r, chunk) in LightingEffect::ALL.chunks(per_row).enumerate() {
+            if r > 0 {
+                ui.add_space(6.0);
             }
-        });
+            ui.columns(per_row, |cols| {
+                for (col, &effect) in cols.iter_mut().zip(chunk) {
+                    let mut preview = d.lighting.clone();
+                    preview.effect = effect;
+                    if effect_tile(col, effect, &preview.frame(t), d.lighting.effect == effect) {
+                        d.lighting.effect = effect;
+                        if d.lighting.brightness_pct == 0 {
+                            d.lighting.brightness_pct = 100;
+                        }
+                        edited = true;
+                    }
+                }
+            });
+        }
         ui.add_space(8.0);
         row(ui, "Brightness", None, |ui| {
             if ui.add(egui::Slider::new(&mut d.lighting.brightness_pct, 0..=100).suffix(" %")).changed() {

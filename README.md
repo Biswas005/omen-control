@@ -27,13 +27,13 @@ omen-fan install with its settings.
 | **Power profiles** | Performance / Balanced / Eco through `platform_profile`, with NVIDIA cTGP and Dynamic Boost set per profile by the driver. Auto-switch on battery and back. |
 | **Eco mode that is really Eco** | On the OMEN 16-n0xxx, Eco sends HP's `0x100` mode (see [docs](docs/hp-wmi-differences.md#about-0x100)) instead of Balanced with a different name. It's offered as both `cool` and `low-power`, so KDE/GNOME **Power Save** uses it too. |
 | **Full boost after Power Save** | power-profiles-daemon turns CPU boost off in Power Save; if it stays off (or the clock stays capped at base) after you switch back, omen-daemon turns it on again within a second. Your own "CPU boost off" setting is left alone. |
-| **Keyboard RGB** | 4-zone colours with a live keyboard preview and colour picker, effects (breathing, colour wave, rainbow wave, spectrum) with speed control, lightbar on models that have one. |
+| **Keyboard RGB** | 4-zone colours with a live keyboard preview and colour picker, effects (breathing, colour wave, colour cycle, rainbow wave, spectrum, rainbow breathing) with speed control, lightbar on models that have one. |
 | **Windows-key lock** | For games. |
 | **Battery charge limit** | Stop charging at 50–100 %. Uses the kernel threshold where it exists, otherwise HP's charge-inhibit mode. |
 | **Ryzen tuning** | All-core **or per-core** Curve Optimizer and STAPM / PPT / Tctl limits via `ryzenadj`, re-applied after resume and profile changes, with a crash hold (below). |
 | **Curve Optimizer auto-tune** | Stress-tests every core at -5, -10, -15 … then refines, survives freezes (the frozen value is marked unstable after the restart) and recommends your stable value with 2 steps of margin. |
 | **Tray icon** | `omen-tray`: switch profiles, max fan, keyboard effect and Win-lock from the panel; turn it on in About. |
-| **Graphics switching** | BIOS GPU mode (Hybrid / Discrete, plus Advanced Optimus / Integrated where the BIOS offers them) with reboot-pending tracking, dGPU power state, connected displays and a copyable PRIME launch option. |
+| **Graphics switching** | BIOS GPU mode (Hybrid / Discrete, plus Advanced Optimus / Integrated where the BIOS offers them) with reboot-pending tracking, dGPU power state, connected displays and a copyable PRIME launch option. Boards known to have no MUX switch are kept on Hybrid. After the charger is plugged back in, the GPU's cTGP is re-armed so NVIDIA leaves its battery power limit. |
 | **Monitoring** | CPU temp, load, clocks, package power; GPU temp, hotspot, power; battery level and health. |
 | **One-command install and updates** | `setup.sh` installs everything, DKMS rebuilds the driver on kernel updates, optional weekly auto-update. |
 
@@ -84,9 +84,10 @@ so the root daemon never runs a file a normal user can change.
 Then it:
 
 - builds the daemon, UI and CLI;
-- installs the kernel modules with DKMS, using Clang automatically on
-  Clang-built kernels such as CachyOS, and offers to enroll the DKMS key if
-  Secure Boot is on;
+- installs the kernel modules with DKMS for every installed kernel with
+  headers (say, CachyOS and its LTS kernel), building each one with the
+  compiler that kernel was built with (Clang or GCC), and offers to enroll the
+  DKMS key if Secure Boot is on;
 - offers to disable OMEN Space's daemon and driver, which would fight over the
   same hardware;
 - creates an `omen` group (members can use the app without sudo) and adds you;
