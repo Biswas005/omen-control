@@ -7,13 +7,13 @@
 # install-arch.sh --build.
 
 pkgname=omen-control
-pkgver=4.0.1
+pkgver=4.0.2
 pkgrel=1
 pkgdesc="Fans, power profiles, keyboard RGB, battery limit, GPU switching and Ryzen Curve Optimizer for HP OMEN laptops"
 arch=('x86_64')
 url="https://github.com/Biswas005/omen-control"
 license=('GPL-3.0-only')
-depends=('dkms' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'fontconfig' 'libxkbcommon' 'libglvnd')
+depends=('dkms' 'libgcc' 'glibc' 'hicolor-icon-theme' 'fontconfig' 'libxkbcommon' 'libglvnd')
 makedepends=('cargo')
 optdepends=(
     'linux-headers: build the driver for the stock kernel (or the headers of the kernel you run)'
