@@ -100,6 +100,63 @@ jobs:
             --title "OMEN Control nightly ($VERSION+${GITHUB_SHA::7})" \
             --notes "Automatic build of main at $GITHUB_SHA. Not a release: omen-control-setup update keeps you on the latest vX.Y.Z. To try it, extract omen-control-x86_64-unknown-linux-gnu.tar.gz and run sudo ./setup.sh inside. (omen-fan-*.tar.gz is the same build under the old name, for omen-fan 3.0 updaters.)"
 
+  # Builds the Arch package from packaging/aur after a stable release, attaches
+  # it to the release, and refreshes the pacman repository kept in the
+  # "arch-repo" release (Server = .../releases/download/arch-repo), which
+  # install-arch.sh adds.
+  arch:
+    needs: release
+    if: needs.release.outputs.kind == 'stable'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Tools and build dependencies
+        run: pacman -Syu --noconfirm --needed git github-cli rust dkms fontconfig libxkbcommon libglvnd hicolor-icon-theme
+
+      - uses: actions/checkout@v4
+
+      - name: Build the package
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd -m builder
+          git archive --prefix="omen-control-$VERSION/" -o "/home/builder/omen-control-$VERSION.tar.gz" HEAD
+          cp packaging/aur/omen-control.install /home/builder/
+          sed -e "s/^pkgver=.*/pkgver=$VERSION/" -e "s/^pkgrel=.*/pkgrel=1/" \
+              -e "s|^source=.*|source=(\"omen-control-$VERSION.tar.gz\")|" \
+              packaging/aur/PKGBUILD > /home/builder/PKGBUILD
+          chown -R builder:builder /home/builder
+          su builder -c 'cd ~ && makepkg --noconfirm --nocheck'
+          ls -l /home/builder/*.pkg.tar.zst
+
+      - name: Publish the package and the pacman repository
+        run: |
+          cd /home/builder || exit 1
+          pkg="$(ls omen-control-"$VERSION"-*.pkg.tar.zst)"
+          gh release upload "v$VERSION" "$pkg" --clobber
+          repo-add omen-control.db.tar.gz "$pkg"
+          # pacman fetches omen-control.db; release assets can't be symlinks.
+          for f in db files; do rm -f "omen-control.$f"; cp "omen-control.$f.tar.gz" "omen-control.$f"; done
+          if ! gh release view arch-repo >/dev/null 2>&1; then
+            gh release create arch-repo --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Arch Linux package repository" \
+              --notes "pacman repository for OMEN Control. Add to /etc/pacman.conf:
+
+          [omen-control]
+          SigLevel = Optional TrustAll
+          Server = https://github.com/$GH_REPO/releases/download/arch-repo
+
+          then: sudo pacman -Syu omen-control (or run install-arch.sh)."
+          fi
+          # Keep only the newest package in the repository.
+          gh release view arch-repo --json assets --jq '.assets[].name' | grep '\.pkg\.tar\.zst$' | grep -vxF "$pkg" |
+            while read -r old; do gh release delete-asset arch-repo "$old" -y; done
+          gh release upload arch-repo "$pkg" omen-control.db omen-control.db.tar.gz \
+            omen-control.files omen-control.files.tar.gz --clobber
+
   # Publishes packaging/aur to the AUR after a stable release. Needs the
   # repository secret AUR_SSH_PRIVATE_KEY: the private half of an SSH key
   # added to the AUR account that maintains "omen-control". Without it this

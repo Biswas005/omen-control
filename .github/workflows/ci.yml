@@ -28,4 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -S warning setup.sh install.sh tools/*.sh
+      - run: shellcheck -S warning setup.sh install.sh install-arch.sh tools/*.sh
+      - name: PKGBUILD version matches Cargo.toml
+        run: |
+          cargo_v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          pkg_v=$(sed -n 's/^pkgver=//p' packaging/aur/PKGBUILD)
+          [ "$cargo_v" = "$pkg_v" ] || { echo "::error::packaging/aur/PKGBUILD pkgver=$pkg_v but Cargo.toml says $cargo_v"; exit 1; }

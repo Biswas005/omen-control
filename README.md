@@ -66,12 +66,29 @@ If yours works or doesn't, please open an issue with the output of
 
 ## Install
 
-**Arch, CachyOS, EndeavourOS, Manjaro:** from the AUR, then follow the
-steps it prints (start the daemon, join the `omen` group, reboot):
+**Arch, CachyOS, EndeavourOS, Manjaro:** as a pacman package, so updates
+come with `sudo pacman -Syu`:
 
 ```sh
-yay -S omen-control
+curl -fsSLO https://raw.githubusercontent.com/Biswas005/omen-control/main/install-arch.sh
+bash install-arch.sh            # adds the OMEN Control pacman repository and installs
+bash install-arch.sh --build    # or builds the package here with makepkg
 ```
+
+It also starts the daemon and adds you to the `omen` group; reboot once
+afterwards. To do it by hand, add the repository to `/etc/pacman.conf`
+(the packages are built by this project's GitHub Actions and aren't
+GPG-signed, hence `SigLevel`):
+
+```ini
+[omen-control]
+SigLevel = Optional TrustAll
+Server = https://github.com/Biswas005/omen-control/releases/download/arch-repo
+```
+
+then `sudo pacman -Syu omen-control`. Or build it from a clone with
+`makepkg -si` (or `paru -Bi .`) in `packaging/aur`. Each release also has
+the `.pkg.tar.zst` attached for `sudo pacman -U`.
 
 **Any distro:** with the installer:
 
@@ -81,9 +98,9 @@ cd omen-control
 sudo ./setup.sh
 ```
 
-Use one or the other. To move from a `setup.sh` install to the AUR package,
-run `sudo omen-control-setup uninstall` first; setup.sh refuses to install
-over the package.
+Use one or the other. `install-arch.sh` offers to remove a `setup.sh`
+install first (settings are kept); setup.sh refuses to install over the
+package.
 
 `setup.sh` detects your distro (Arch/CachyOS, Debian/Ubuntu, Fedora,
 openSUSE) and first checks every requirement: what you already have is used

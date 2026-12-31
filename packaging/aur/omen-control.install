@@ -13,7 +13,7 @@ post_install() {
     3. Reboot, so the hp-wmi / hp-omen-extra drivers DKMS just built replace
        the kernel's own hp-wmi.
     Check your laptop with: omen-cli board   (and omen-cli doctor after the reboot)
-    Updates come from your AUR helper (yay -Syu), not omen-control-setup.
+    Updates come with pacman -Syu (or your AUR helper), not omen-control-setup.
 
 MSG
 }

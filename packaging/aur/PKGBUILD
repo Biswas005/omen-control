@@ -1,10 +1,13 @@
 # Maintainer: Amardeep Biswas <amardeepbiswas9 at gmail dot com>
 #
-# Kept in github.com/Biswas005/omen-control (packaging/aur); the release
-# workflow sets pkgver and the checksum and publishes it to the AUR.
+# Kept in github.com/Biswas005/omen-control (packaging/aur). Each release
+# builds it on Arch and publishes the package to the OMEN Control pacman
+# repository (GitHub release "arch-repo"), and to the AUR when that's set up.
+# Build it yourself with `makepkg -si` or `paru -Bi .` here, or with
+# install-arch.sh --build.
 
 pkgname=omen-control
-pkgver=4.0.0
+pkgver=4.0.1
 pkgrel=1
 pkgdesc="Fans, power profiles, keyboard RGB, battery limit, GPU switching and Ryzen Curve Optimizer for HP OMEN laptops"
 arch=('x86_64')
@@ -24,6 +27,9 @@ optdepends=(
 # Same binary names (omen-cli, omen-tray) and the same hp-wmi module.
 conflicts=('omen-space' 'omen-space-git' 'hp-omen-extra-dkms')
 install=omen-control.install
+# makepkg's default 'lto' turns the bundled SQLite's C code into GCC LTO
+# bytecode the Rust link can't use; no separate debug package either.
+options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Biswas005/omen-control/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 

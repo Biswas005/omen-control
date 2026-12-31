@@ -225,7 +225,7 @@ refuse_if_packaged() {
     local pkg
     pkg="$(package_owner)" || return 0
     if have pacman; then
-        die "OMEN Control is installed from the package '$pkg'. Update it with your AUR helper (yay -Syu) or remove it (sudo pacman -R $pkg) before using setup.sh."
+        die "OMEN Control is installed from the package '$pkg'. Update it with sudo pacman -Syu (or your AUR helper), or remove it (sudo pacman -R $pkg) before using setup.sh."
     fi
     die "OMEN Control is installed from the package '$pkg'; update or remove it with your package manager."
 }
